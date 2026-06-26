@@ -1,62 +1,63 @@
-### [Delta Auto Tools](overview)
-  - [Architecture](overview--architecture)
-  - [Getting started](overview--getting-started)
-  - [Glossary](overview--glossary)
+### [Delta Auto Tools 项目概览](overview)
+  - [系统架构](overview--architecture)
+  - [快速开始](overview--getting-started)
+  - [术语表](overview--glossary)
 
 ---
 
-[By the numbers](by-the-numbers)
+[代码库统计](by-the-numbers)
 
 ---
 
-[Lore](lore)
+[项目历史](lore)
 
 ---
 
-[Fun facts](fun-facts)
+[趣闻](fun-facts)
 
 ---
 
-### [How to contribute](how-to-contribute)
-  - [Development workflow](how-to-contribute--development-workflow)
-  - [Testing](how-to-contribute--testing)
-  - [Debugging](how-to-contribute--debugging)
-  - [Patterns and conventions](how-to-contribute--patterns-and-conventions)
-  - [Tooling](how-to-contribute--tooling)
+### [如何贡献](how-to-contribute)
+  - [开发流程](how-to-contribute--development-workflow)
+  - [测试](how-to-contribute--testing)
+  - [调试](how-to-contribute--debugging)
+  - [模式与约定](how-to-contribute--patterns-and-conventions)
+  - [工具链](how-to-contribute--tooling)
 
 ---
 
-### [Features](features)
-  - [Morse code recognition](features--morse)
-  - [Timer board](features--timer)
-  - [Counter board](features--counter)
-  - [Rapidfire](features--rapidfire)
-  - [Audio](features--audio)
-  - [Strategy browser](features--strategy)
-  - [About and updater](features--about)
+### [功能](features)
+  - [摩斯密码识别](features--morse)
+  - [计时器](features--timer)
+  - [计数器](features--counter)
+  - [连发器](features--rapidfire)
+  - [音频触发器](features--audio)
+  - [攻略网站](features--strategy)
+  - [关于与更新](features--about)
 
 ---
 
-### [Systems](systems)
-  - [Tool base](systems--tool-base)
-  - [Hotkeys](systems--hotkeys)
-  - [Key suppressor](systems--key-suppressor)
-  - [Overlay windows](systems--overlay-windows)
-  - [Global state](systems--global-state)
-  - [Logging](systems--logging)
-  - [Theme engine](systems--theme-engine)
-  - [Profile system](systems--profile-system)
+### [系统](systems)
+  - [工具基座](systems--tool-base)
+  - [同步工具基座](systems--sync-tool)
+  - [热键系统](systems--hotkeys)
+  - [按键抑制器](systems--key-suppressor)
+  - [透明叠加窗](systems--overlay-windows)
+  - [全局总开关](systems--global-state)
+  - [日志系统](systems--logging)
+  - [主题引擎](systems--theme-engine)
+  - [配置系统](systems--profile-system)
 
 ---
 
-[Deployment](deployment)
+[部署与发布](deployment)
 
 ---
 
-[Background](background)
+[背景与设计决策](background)
 
 ---
 
-### [Reference](reference)
-  - [Configuration](reference--configuration)
-  - [Dependencies](reference--dependencies)
+### [参考](reference)
+  - [配置](reference--configuration)
+  - [依赖](reference--dependencies)

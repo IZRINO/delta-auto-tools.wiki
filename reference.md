@@ -1,4 +1,4 @@
-# Reference
+# 参考
 
-- [Configuration](reference--configuration) - settings files, theme tokens, and environment variables
-- [Dependencies](reference--dependencies) - Rust and frontend dependency inventory
+- [配置](reference--configuration) - 设置文件、主题 token、环境变量
+- [依赖](reference--dependencies) - Rust 和前端依赖清单
