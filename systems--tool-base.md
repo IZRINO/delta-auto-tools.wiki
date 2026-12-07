@@ -1,10 +1,10 @@
 # 工具基座
 
-`src-tauri/src/tool_base.rs` 中的工具基座层为每个工具模块提供共享的泛型结构，统一处理 settings 持久化、bootstrap 构造与错误处理。它消除了每个模块在 settings/bootstrap/error 循环上的重复样板代码。
+`ToolState<T>` 为接入 `ToolLogic` 的模块提供泛型状态、bootstrap 构造和 mutex 错误处理。各模块负责自己的持久化。参见 [工具基座源码](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/tool_base.rs)。
 
 ## 用途
 
-- 为所有工具模块提供统一的泛型基座，避免每个模块各自实现 settings 读取/保存、bootstrap 构造、错误返回逻辑
+- 复用泛型状态、bootstrap 构造和错误返回逻辑
 - 通过 `ToolLogic` trait 约定工具实现契约，通过 `ToolState<T>` 封装共享运行时状态
 - 统一 mutex 损坏时的中文错误返回
 
@@ -12,7 +12,7 @@
 
 | 类型 | 文件 | 说明 |
 |------|------|------|
-| `ToolLogic` | `src-tauri/src/tool_base.rs` | 每个工具实现的 trait：`load_settings`、`save_settings`、`build_bootstrap`、`emit_state`，以及关联类型 `Settings`/`Bootstrap` 和常量 `NAME` |
+| `ToolLogic` | `src-tauri/src/tool_base.rs` | 每个工具实现的 trait：`build_bootstrap`、`emit_state`，以及关联类型 `Settings`/`Bootstrap` 和常量 `NAME` |
 | `ToolState<T>` | `src-tauri/src/tool_base.rs` | 包装 `Arc<Mutex<ToolStateInner<T>>>`；每个模块起别名（如 `MorseState = ToolState<MorseLogic>`） |
 | `ToolStateInner<T>` | `src-tauri/src/tool_base.rs` | 持有 `logic: T`（工具特有字段）、`settings: T::Settings`、`hotkey_error: Option<String>` |
 | `get_bootstrap<T>` | `src-tauri/src/tool_base.rs` | 通用 command 实现；各模块提供薄 `#[tauri::command]` 包装 |
@@ -29,18 +29,18 @@ graph TD
     Alias --> Cmd["morse_get_bootstrap command<br/>调用 get_bootstrap&lt;MorseLogic&gt;"]
 ```
 
-访问内部状态始终通过 `state.lock_inner()`，它返回 `Result<MutexGuard<ToolStateInner<T>>, String>`。如果 mutex 中毒，会返回中文错误字符串，如 `"摩斯状态已损坏"`。
+`state.lock_inner()` 获取内部状态，返回 `Result<MutexGuard<ToolStateInner<T>>, String>`。mutex 中毒时，返回「摩斯状态已损坏」等模块错误。参见 [锁实现](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/tool_base.rs#L59)。
 
 ## Trait 契约
 
 ```rust
 pub trait ToolLogic: Send + 'static {
-    type Settings: Serialize + Deserialize + Default + Clone + Send + 'static;
+    type Settings: Serialize + for<'de> Deserialize<'de> + Default + Clone + Send + 'static;
     type Bootstrap: Serialize + Send + 'static;
     const NAME: &'static str;
-    fn load_settings(app: &AppHandle) -> Result<Self::Settings, String>;
-    fn save_settings(app: &AppHandle, settings: &Self::Settings) -> Result<(), String>;
-    fn build_bootstrap(inner: &ToolStateInner<Self>) -> Self::Bootstrap;
+    fn build_bootstrap(inner: &ToolStateInner<Self>) -> Self::Bootstrap
+    where
+        Self: Sized;
     fn emit_state<R: Runtime>(app: &AppHandle<R>, bootstrap: &Self::Bootstrap);
 }
 ```
@@ -50,9 +50,11 @@ pub trait ToolLogic: Send + 'static {
 ## 使用者
 
 - `MorseState = ToolState<MorseLogic>` - [Morse](features--morse)
+- `FingerprintState = ToolState<FingerprintLogic>` - [指纹密码](features--fingerprint)
 - `TimerState` 包装 `ToolState<TimerLogic>` 外加一个 `tick_task` 句柄 - [计时器](features--timer)
 - `CounterState` 包装 `ToolState<CounterLogic>` - [计数器](features--counter)
 - `RapidfireState = ToolState<RapidfireLogic>` - [连发器](features--rapidfire)
+- `RecognitionState = ToolState<RecognitionLogic>` - [识别触发](features--recognition)
 
 > 计时器/计数器/连发器还在 ToolBase 之上扩展了 [同步工具基座](systems--sync-tool)，共享分组/热键/位置等生命周期逻辑。
 

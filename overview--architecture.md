@@ -1,19 +1,19 @@
 # 系统架构
 
-Delta Auto Tools 采用 Tauri 2 桌面架构：Rust 后端处理原生能力（截屏、输入模拟、键盘钩子、窗口管理），React 前端通过 Tauri IPC 调用命令并监听事件。所有状态在 Rust 侧管理，前端通过 `invoke` 获取 bootstrap 数据、通过 `listen` 接收状态变更事件。
+Rust 后端负责原生截屏、输入模拟、热键、窗口管理与工具设置。React 前端持有表单草稿和导航状态，通过 Tauri IPC 读取 bootstrap、提交设置并接收运行态事件。参见 [Rust 入口](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/lib.rs) 和 [前端入口](https://github.com/IZRINO/delta-auto-tools/blob/master/src/App.tsx)。
 
 ## 整体架构
 
 ```mermaid
 graph TD
-    subgraph 前端 React
+    subgraph Frontend["React 前端"]
         App[App.tsx 应用壳层]
         Pages[工具页面组件]
         Hooks[共享 Hooks]
-        UI[工业风 UI 组件]
+        UI["夜航黑标 / 战地控制台"]
     end
 
-    subgraph Rust 后端
+    subgraph Backend["Rust 后端"]
         Lib[lib.rs run 入口]
         ToolBase[ToolBase 泛型基座]
         SyncTool[SyncTool 同步基座]
@@ -23,6 +23,9 @@ graph TD
     end
 
     App -->|invoke 命令| Lib
+    App --> Pages
+    Pages --> Hooks
+    Pages --> UI
     Lib --> Modules
     Modules --> ToolBase
     Timer[计时器] --> SyncTool
@@ -37,30 +40,36 @@ graph TD
 
 `index.html` -> `src/main.tsx` -> `src/App.tsx`
 
-App.tsx 不使用路由库，通过 `useState<ToolId>` 切换工具页。透明窗口和区域选择通过 `?mode=` 查询参数分支进入以下模式：
+`AppShell` 通过 `useState<ToolId>` 切换工具页。主窗口默认使用 `BlackmarkShell`（夜航黑标，底部 dock），也可选 `ConsoleShell`（战地控制台，左侧导航）。`UiWorld` 存入 `localStorage`，战地配色独立保存。以下 14 种 `?mode=` 进入 overlay 组件，沿用战地主题变量。参见 [应用分派](https://github.com/IZRINO/delta-auto-tools/blob/master/src/App.tsx)、[工具导航](https://github.com/IZRINO/delta-auto-tools/blob/master/src/components/app/tool-nav.ts) 和 [mode 名单](https://github.com/IZRINO/delta-auto-tools/blob/master/src/lib/overlay-windows.ts)。
 
 | 模式 | 用途 |
 |------|------|
 | `overlay` | Morse 区域框选 |
+| `fingerprint-overlay` | 指纹名条、候选格、档案槽或额外点击点框选 |
 | `timer-display` | 计时器透明显示 |
 | `timer-position` | 计时器位置校准 |
 | `counter-display` | 计数器透明显示 |
 | `counter-position` | 计数器位置校准 |
 | `rapidfire-display` | 连发器透明显示 |
 | `rapidfire-position` | 连发器位置校准 |
-| `audio-overlay` | 音频识色区域框选 |
+| `recognition-overlay` | 识别区域、识色 probe、自定义点击区域框选 |
+| `special-ops-calibration` | 特勤处校准 |
+| `special-ops-operation` | 特勤处运行步骤、倒计时和控制提示 |
+| `practical-tools-display` | 爆破下包进度 |
+| `practical-tools-auto-indicator` | 自动全自动状态提示 |
+| `practical-tools-region` | 实用小工具识别区域框选 |
 
 ### Bootstrap/Form 双状态模式
 
-每个工具页遵循同一状态模式：
+接入 `useBootstrapForm` / `useAutosave` 的工具页共享表单保存机制。
 
 - **bootstrap**：Rust 返回的不可变规范态，包含 settings + 运行态数据
 - **form**：本地可编辑草稿，脏检测通过 `JSON.stringify` 往返比较
-- **Autosave**：表单变更后 debounce 400ms 调用 `xxx_save_settings`，`autosaveVersionRef` 防止陈旧保存覆盖
+- **Autosave**：表单变更后 debounce 400ms；`LatestSaveQueue` 保证每个工具最多一个 in-flight save，并只保留等待中的最新 snapshot
 
 共享 hooks 在 `src/hooks/` 中实现：
-- `useBootstrapForm`（`src/hooks/use-bootstrap-form.ts`）：管理 bootstrap + form 双状态、syncBootstrap、saveSettings（含 stale guard）
-- `useAutosave`（`src/hooks/use-autosave.ts`）：debounce + versionRef 防陈旧覆盖 + 卸载清理
+- `useBootstrapForm`（`src/hooks/use-bootstrap-form.ts`）：管理 bootstrap + form 双状态、syncBootstrap、latest-wins save queue 与 Profile revision；保存绑定 Profile 身份和有效期，仅同配置有效请求可刷新 revision 重试。旧成功响应更新已保存基线，后续编辑保留并按需补存
+- `useAutosave`（`src/hooks/use-autosave.ts`）：debounce + versionRef 防陈旧覆盖 + 卸载清理；撤销回原值也使旧保存响应失效
 - `useHotkeyRecorder`（`src/hooks/use-hotkey-recorder.ts`）：热键录制循环
 - `useNativeShell`（`src/hooks/use-native-shell.ts`）：检测 `__TAURI_INTERNALS__`，浏览器预览模式禁用原生命令
 
@@ -69,18 +78,22 @@ App.tsx 不使用路由库，通过 `useState<ToolId>` 切换工具页。透明�
 | 模块 | 路径 | 职责 |
 |------|------|------|
 | tool_base | `src-tauri/src/tool_base.rs` | 工具模块共享泛型基座：ToolLogic trait、ToolState<T> |
-| sync_tool | `src-tauri/src/sync_tool.rs` | 同步工具基座：分组/条目规范化、热键重启、位置状态机、全局停止注册表 |
+| sync_tool | `src-tauri/src/sync_tool.rs` | 同步工具基座：分组/条目规范化、热键重启、位置状态机、生命周期注册表 |
 | global_state | `src-tauri/src/global_state.rs` | 全局总开关与 enabled-changed 事件 |
 | morse | `src-tauri/src/morse/` | 截屏 -> 二值化 -> 轮廓检测 -> 摩斯解码 -> 自动输入 |
+| fingerprint | [fingerprint](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/fingerprint/pipeline.rs) | 名条 OCR 认人，失败回退图库匹配。候选格定档后执行 NCC 匹配与按序点击 |
 | timer | `src-tauri/src/timer/` | 多计时器，250ms tick 循环，透明窗口 |
 | counter | `src-tauri/src/counter/` | 多计数器，运行态独立持久化 |
 | rapidfire | `src-tauri/src/rapidfire/` | 按住触发键连发，每 session 独立 OS worker 线程 |
-| audio | `src-tauri/src/audio/` | 快捷键/区域监听/识色三种触发模式播放音频 |
-| strategy | `src-tauri/src/strategy/` | 攻略网站 WebView2 嵌入与 HTTP 抓取 |
+| recognition | `src-tauri/src/recognition/` | 快捷键/区域监听/识色三种识别来源，执行音频/按键/点击效果 |
+| special_ops | [special_ops](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/special_ops/mod.rs) | 多账号制作、子弹兑换、限时商品检查、交易行购买与调度 |
+| practical_tools | [practical_tools](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/practical_tools/mod.rs) | 自动全自动和爆破下包进度 |
+| privacy_screen | [privacy_screen](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/privacy_screen.rs) | 独立 Win32 线程上的本机视觉遮罩 |
+| wgc_capture | [wgc_capture](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/wgc_capture.rs) | 为接入该截屏路径的识别流程提供息屏期间的显示器取帧 |
 | hotkeys | `src-tauri/src/hotkeys.rs` | 全局共享 willhook 键盘钩子，scope 注册，冲突检测 |
 | key_suppressor | `src-tauri/src/key_suppressor.rs` | WH_KEYBOARD_LL 钩子吞噬指定按键 |
-| theme | `src-tauri/src/theme/` | 5 套内置主题 + 自定义 + token override |
-| profile | `src-tauri/src/profile/` | 多配置快照切换（5 份工具 settings） |
+| theme | `src-tauri/src/theme/` | 3 套 daisyUI 内置主题 + 自定义 + token override |
+| profile | [profile](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/profile/types.rs) | 七项工具设置快照与切换 |
 | logging | `src-tauri/src/logging/` | 混合格式日志 + 按天轮转 + 链路追踪 |
 | about | `src-tauri/src/about/` | 关于面板 + Tauri 官方更新器 |
 
@@ -90,23 +103,24 @@ App.tsx 不使用路由库，通过 `useState<ToolId>` 切换工具页。透明�
 graph TD
     ToolLogic[ToolLogic trait] --> ToolState[ToolState T]
     ToolState --> MorseState[MorseState]
+    ToolState --> FingerprintState[FingerprintState]
     ToolState --> TimerState[TimerState]
     ToolState --> CounterState[CounterState]
     ToolState --> RapidfireState[RapidfireState]
-    ToolState --> AudioState[AudioState]
+    ToolState --> RecognitionState[RecognitionState]
     SyncToolLogic[SyncToolLogic trait] --> ToolState
     SyncToolLogic --> TimerLogic
     SyncToolLogic --> CounterLogic
     SyncToolLogic --> RapidfireLogic
 ```
 
-`ToolLogic` trait（`src-tauri/src/tool_base.rs`）定义了所有工具共享的 Settings 持久化、Bootstrap 构建、事件 emit 和运行时锁检查。`SyncToolLogic` trait（`src-tauri/src/sync_tool.rs`）在此基础上扩展了分组/条目规范化、热键重启、位置状态机和全局停止注册表，供计时器、计数器、连发器复用。
+`ToolLogic` 为接入 `ToolState<T>` 的模块提供状态抽象。`SyncToolLogic` 增加分组规范化、热键重启和位置状态机，供计时器、计数器、连发器复用。参见 [工具基座](systems--tool-base) 和 [同步工具基座](systems--sync-tool)。
 
 ## Tauri IPC 模式
 
 - **命令调用**：`invoke<XxxBootstrap>("tool_action", { params })`
-- **事件监听**：`listen<XxxPayload>("tool://event-name", callback)`，事件名格式 `{tool}://{event}`
-- 后端在 `src-tauri/src/*/events.rs` 定义事件常量，前端通过 `src/lib/tauri-events.ts` 的 `MORSE_EVENTS` / `TIMER_EVENTS` / `COUNTER_EVENTS` / `RAPIDFIRE_EVENTS` / `AUDIO_EVENTS` / `GLOBAL_EVENTS` / `ABOUT_EVENTS` / `THEME_EVENTS` / `PROFILE_EVENTS` 和 `listenEvent<T>` helper 订阅
+- **事件监听**：`subscribeTauriEvent<XxxPayload>(EVENTS.xxx, callback)`，事件名格式 `{tool}://{event}`
+- 后端在 `src-tauri/src/*/events.rs` 定义事件常量，前端通过 `src/lib/tauri-events.ts` 的事件常量与 `src/lib/tauri-listener.ts` helper 订阅
 
 ## 设置持久化
 
@@ -115,25 +129,26 @@ graph TD
 | 文件 | 内容 |
 |------|------|
 | `morse_settings.json` | 摩斯识别配置 |
+| `fingerprint_settings.json` | 指纹密码配置 |
 | `timer_settings.json` | 计时器配置 |
 | `counter_settings.json` | 计数器配置 |
 | `counter_state.json` | 计数器运行态（独立持久化） |
 | `rapidfire_settings.json` | 连发器配置 |
-| `audio_settings.json` | 音频触发器配置 |
+| `recognition_settings.json` | 识别触发配置 |
+| `special_ops_settings.json` | 特勤处配置和账号业务状态 |
+| `practical_tools_settings.json` | 实用小工具配置 |
+| `privacy_screen_settings.json` | 息屏图片路径和关闭热键 |
 | `theme_settings.json` | 主题配置 |
 | `profile_settings.json` | 配置快照元数据 |
 
-通用读写逻辑在 `src-tauri/src/settings.rs` 中实现。
+`ToolSettingsSnapshot` 包含 `morse`、`timer`、`counter`、`rapidfire`、`recognition`、`special_ops`、`practical_tools`，JSON 中后两项为 `specialOps` 和 `practicalTools`。特勤处校准引用保留图片路径。指纹密码、息屏与主题独立保存。参见 [快照类型](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/profile/types.rs) 和 [应用流程](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/profile/apply.rs)。
+
+设置写入先创建唯一临时文件，再原子替换。`SettingsCoordinator` 串行化纳入 Profile 的工具保存和配置切换，通过 `settingsRevision` 拒绝旧请求。参见 [settings.rs](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/settings.rs)。
 
 ## 透明窗口系统
 
-两类机制：
-
-1. **同窗口 overlay**（Morse 区域框选、音频识色框选）：`?mode=overlay` / `?mode=audio-overlay` -> 全屏透明拖拽框选，坐标通过对应命令提交
-2. **独立窗口 overlay**（Timer/Counter/Rapidfire 透明显示与位置设置）：各自有 display 和 position 两种模式，position 模式拖拽定位坐标提交
-
-透明窗口必须无边框、透明、置顶、点击穿透。位置设置窗口可保留校准靶风格。窗口管理工具函数在 `src-tauri/src/overlay_utils.rs` 中。
+显示、位置和框选窗口各有原生窗口 label。显示窗置顶并点击穿透，位置或框选窗接收所需输入。息屏用独立 Win32 窗口。攻略页用主窗口内嵌的 `strategy-content` 子 WebView。参见 [透明叠加窗](systems--overlay-windows)、[息屏](features--privacy-screen) 和 [攻略网站](features--strategy)。
 
 ## 设计方向
 
-UI 采用 Swiss Industrial Print x Declassified Tactical Control Board 风格（详见 `DESIGN.md`）。主基底 Carbon `#0C0C0B` / Slate `#171715`，Chalk `#D8D4CC` 粗粉笔结构线，Amber `#E8A000` 仅占 3-8% 画面。90 度直角，禁止圆角卡片、柔和阴影、玻璃态、渐变。通过 5 套内置主题可切换亮/暗/红/绿/琥珀配色，主题切换通过 CSS 变量覆盖实现。
+基础组件保留 Radix headless 交互。战地控制台使用 daisyUI、Tailwind CSS 与 `src/App.css` token，默认配色为黑红 `valentine`。夜航黑标使用独立壳层和 `--bm-*` 样式，可切换夜航或日间。参见 [设计规范](https://github.com/IZRINO/delta-auto-tools/blob/master/DESIGN.md) 和 [主题引擎](systems--theme-engine)。

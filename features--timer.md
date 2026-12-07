@@ -42,9 +42,10 @@ src/components/app/
 | `TimerDirection` | `timer/types.rs` | 计时方向枚举：`Countdown` / `Countup` |
 | `TimerTriggerMode` | `timer/types.rs` | 触发模式枚举：`Press` / `Release` |
 | `TimerRuntime` | `timer/mod.rs` | 运行态（非序列化）：started_at_ms、ends_at_ms、current_seconds、remaining_seconds、status、多段池 |
-| `TimerRunState` | `timer/types.rs` | 序列化的运行态快照：随 Bootstrap 返回前端 |
+| `TimerRunState` | `timer/types.rs` | 序列化的运行态快照：随 Bootstrap 或 `runs-changed` 返回前端 |
+| `TimerRunsChanged` | `timer/types.rs` | 轻量运行态事件载荷，仅含 `runs`，不含 settings |
 | `TimerRunStatus` | `timer/types.rs` | 运行状态枚举：`Running` / `Finished` |
-| `TimerLogic` | `timer/mod.rs` | `SyncToolLogic` 实现，持有 `runs: HashMap<String, TimerRuntime>` 与位置设置会话 |
+| `TimerLogic` | `timer/mod.rs` | `SyncToolLogic` + `RunsSync` 实现，持有 `runs: HashMap<String, TimerRuntime>` 与位置设置会话 |
 | `TimerState` | `timer/mod.rs` | 顶层状态：`ToolState<TimerLogic>` + tick 任务句柄 |
 | `TimerBootstrap` | `timer/types.rs` | 前端拉取的完整快照：settings + runs + hotkey_error |
 
@@ -65,7 +66,7 @@ flowchart TD
     G --> H{每 250ms tick}
     H --> I[update_timer_runtime 每个 runtime]
     I --> J{有变化?}
-    J -- 是 --> K[build_bootstrap + emit_state]
+    J -- 是 --> K[build runs + emit_runs]
     J -- 否 --> H
 
     L[热键触发] --> M[trigger_hotkey_targets]
@@ -84,7 +85,7 @@ flowchart TD
 1. 锁定 `ToolStateInner`，对每个 `TimerRuntime` 调用 `update_timer_runtime`。
 2. 单段计时器：根据 `started_at_ms` 与 `ends_at_ms` 计算 `current_seconds` / `remaining_seconds`，归零时标记 `Finished`。
 3. 多段计时器：根据 `recovery_start_pool` + 已经过的秒数计算恢复后的池值。
-4. 若任一 runtime 发生变化，构建新的 Bootstrap 并 `emit_state` 推送到主窗口与各分组显示窗口。
+4. 若任一 runtime 发生变化，仅构建 `TimerRunsChanged` 并通过 `timer://runs-changed` 推送到主窗口与各分组显示窗口；tick 不 clone/序列化 settings。
 
 ### 多段计时（Segment）
 
@@ -103,7 +104,7 @@ flowchart TD
 - **Press 模式**：注册为普通 scope 快捷键（`bindings.normal`），按下即触发。
 - **Release 模式**：注册为 hold scope（`bindings.hold`），按下时触发 Down（Press 列表），释放时触发 Up（Release 列表）。
 
-冲突策略为 `ConflictPolicy::AllowHold`（`SyncToolLogic` 默认值），允许计时器普通 scope 与计数器普通 scope、连发器 hold scope 共享同一热键。详见 [热键系统](systems--hotkeys)。
+冲突策略为 `ConflictPolicy::AllowHold`（`SyncToolLogic` 默认值），允许计时器普通 scope 与计数器/摩斯/指纹普通 scope、连发器 hold scope 共享同一热键。详见 [热键系统](systems--hotkeys)。
 
 ### 透明显示窗口
 
@@ -112,18 +113,19 @@ flowchart TD
 - 窗口 label：默认分组为 `timer-display`，其他分组为 `timer-display-{groupId}`。
 - 窗口属性：无边框（`decorations(false)`）、透明（`transparent(true)`）、置顶（`always_on_top(true)`）、点击穿透（`set_ignore_cursor_events(true)`）、跳过任务栏。
 - 查询参数：`?mode=timer-display&groupId={groupId}`，前端据此渲染对应分组的计时器列表。
-- `ensure_display_windows` 在每次状态变更后同步窗口位置、大小与可见性，并销毁已不存在的分组窗口。
+- `ensure_display_windows` 根据当前分组设置调整位置、尺寸和可见性，清理失效的分组窗口。计时中的 tick 用 `runs-changed` 更新显示内容。参见 [窗口与事件](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/timer/mod.rs)。
 
-### 位置校准
+### 位置校准（复用共享状态机）
 
-`timer_begin_position_selection` 启动一个独立的校准窗口（`timer-position` label），用户拖拽定位后：
+计时器位置校准复用 `sync_tool` 模块的共享位置状态机：
 
-- `timer_position_moved`：实时更新 `staged_rect` 并移动校准窗口。
-- `timer_position_commit`：将 `staged_rect` 写入分组 display 配置并持久化，关闭校准窗口。
-- `timer_position_cancel`：回滚到 `original_rect`，关闭校准窗口。
+- `timer_begin_position_selection` 启动一个独立的校准窗口（`timer-position` label），用户拖拽定位后：
+- `timer_position_moved`：调用 `apply_position_event` 处理 `Moved` 事件，实时更新 `staged_rect` 并移动校准窗口。
+- `timer_position_commit`：调用 `apply_position_event` 处理 `Commit` 事件，将 `staged_rect` 写入分组 display 配置并持久化，关闭校准窗口。
+- `timer_position_cancel`：调用 `apply_position_event` 处理 `Cancel` 事件，回滚到 `original_rect`，关闭校准窗口。
 - 窗口被关闭（非正常流程）时通过 `on_window_event` 发送 `Closed` 信号。
 
-计时器模块自行实现位置状态机（`PendingTimerPosition`），未使用 `apply_position_event`（计数器模块使用了该共享函数）。
+`TimerRect` 实现 `SyncRect` trait，`TimerSelectionKind` 实现 `PositionKinds` trait。详见 [同步工具基座](systems--sync-tool)。
 
 ### 全局开关行为
 
@@ -134,9 +136,9 @@ flowchart TD
 | 集成方 | 关系 |
 |--------|------|
 | [工具基座](systems--tool-base) | `TimerLogic` 实现 `ToolLogic` trait，复用 `ToolState<T>` / `ToolStateInner<T>` / `get_bootstrap` 泛型基座 |
-| [同步工具基座](systems--sync-tool) | `TimerLogic` 实现 `SyncToolLogic`，复用 `normalize_sync_settings`、`restart_sync_hotkeys`；`TimerSettings` 实现 `SyncSettings`，`TimerItem`/`TimerGroup` 实现 `SyncItem`/`SyncGroup` |
+| [同步工具基座](systems--sync-tool) | `TimerLogic` 实现 `SyncToolLogic` + `RunsSync`，复用 `normalize_sync_settings`、`restart_sync_hotkeys`、`apply_position_event`；`TimerSettings` 实现 `SyncSettings`，`TimerItem`/`TimerGroup` 实现 `SyncItem`/`SyncGroup` |
 | [热键系统](systems--hotkeys) | scope 名 `"timer"`，冲突策略 `AllowHold`；Press 模式用普通 scope，Release 模式用 hold scope |
-| [透明叠加窗](systems--overlay-windows) | 每个分组一个透明显示窗 + 位置校准窗，均无边框/透明/置顶/点击穿透 |
+| [透明叠加窗](systems--overlay-windows) | 显示窗点击穿透，位置校准窗接收拖拽输入 |
 | Profile | `ActiveProfileSnapshotPatch::Timer` 在保存设置时同步到当前 Profile 快照 |
 
 ### 持久化
@@ -152,10 +154,10 @@ flowchart TD
 | Command | 签名 | 说明 |
 |---------|------|------|
 | `timer_get_bootstrap` | `() -> TimerBootstrap` | 拉取完整快照（settings + runs + hotkey_error） |
-| `timer_save_settings` | `(settings: TimerSettings) -> TimerBootstrap` | 规范化并保存配置，重启热键监听，刷新透明窗口 |
+| `timer_save_settings` | `(settingsValue: TimerSettings, settingsRevision: number) -> TimerBootstrap` | 保存配置、重启热键、调度透明窗刷新 |
 | `timer_trigger` | `(timerIds: string[]) -> TimerBootstrap` | 手动/热键触发指定计时器 |
 | `timer_begin_position_selection` | `(groupId?: string) -> TimerSelectionOutcome` | 启动位置校准流程（async） |
-| `timer_position_commit` | `() -> TimerBootstrap` | 提交校准位置并持久化 |
+| `timer_position_commit` | `(settingsRevision: number) -> TimerBootstrap` | 提交校准位置并持久化 |
 | `timer_position_cancel` | `() -> void` | 取消校准，回滚位置 |
 | `timer_position_moved` | `(x, y) -> TimerRect` | 校准过程中实时更新暂存位置 |
 
@@ -163,11 +165,12 @@ flowchart TD
 
 | 事件名 | 常量 | Payload | 说明 |
 |--------|------|---------|------|
-| `timer://state-changed` | `events::STATE_CHANGED` | `TimerBootstrap` | 状态变更（tick 更新、触发、保存）广播到主窗口与各显示窗口 |
+| `timer://state-changed` | `events::STATE_CHANGED` | `TimerBootstrap` | settings 或结构变化广播到主窗口与各显示窗口 |
+| `timer://runs-changed` | `events::RUNS_CHANGED` | `TimerRunsChanged` | tick、触发、停止产生的轻量运行态更新 |
 | `timer://hotkey-error` | `events::HOTKEY_ERROR` | `String` | 热键触发执行失败时的错误信息 |
 | `timer://hotkey-triggered` | `events::HOTKEY_TRIGGERED` | `string[]` | 成功触发的计时器 ID 列表 |
 
-前端通过 `src/lib/tauri-events.ts` 的 `TIMER_EVENTS` 常量与 `listenEvent<T>` helper 订阅。
+前端通过 `src/lib/tauri-events.ts` 的 `TIMER_EVENTS` 常量与显式泛型 `subscribeTauriEvent` 订阅。工作台把 runs 保存在独立 state，运行态事件不会触发 settings→form 转换。
 
 ## 修改入口
 
@@ -177,7 +180,7 @@ flowchart TD
 | 调整 tick 频率 | `timer/mod.rs` 的 `start_tick_task`（`Duration::from_millis(250)`） |
 | 修改多段计时逻辑 | `timer/mod.rs` 的 `update_timer_runtime`、`multisegment_pool_ms`、`deduct_multisegment_pool`、`trigger_multisegment_runtime` |
 | 新增透明窗口行为 | `timer/mod.rs` 的 `ensure_overlay_window` / `ensure_display_windows` |
-| 新增 Tauri command | `timer/mod.rs`（`#[tauri::command]`）+ `src-tauri/src/lib.rs`（`generate_handler!`）+ `src-tauri/capabilities/default.json` |
+| 新增应用 Tauri command | 在 `timer/mod.rs` 定义并注册到 [Rust 入口](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/lib.rs) |
 | 新增事件 | `timer/events.rs`（常量）+ `src/lib/tauri-events.ts`（`TIMER_EVENTS`） |
 
 ## 关键源文件
@@ -196,3 +199,8 @@ flowchart TD
 | 前端类型 | `src/components/app/timer-types.ts` |
 | 前端表单转换 | `src/components/app/timer-utils.ts` |
 | 事件订阅 | `src/lib/tauri-events.ts` |
+
+## 当前行为补充
+
+- 空的 enabled 分组不会创建 display WebView；至少有一个 enabled timer 的分组才需要透明显示窗口。
+- `timer_save_settings` 保存配置后异步 reconcile display 窗口，避免 WebView 创建阻塞 autosave 返回；reconcile 带 generation guard，旧 autosave 任务不会覆盖新保存后的窗口状态。

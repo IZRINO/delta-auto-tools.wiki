@@ -10,9 +10,9 @@
 
 - **多计数器**：不限数量的计数器条目，按分组组织，每个分组拥有独立的透明显示窗口。
 - **起始值**：每个计数器可配置 `startValue`，重置时回到该值。
-- **运行态持久化**：计数器实际累加到的值独立保存到 `counter_state.json`，与配置文件分离，应用重启后恢复。
+- **运行态持久化**：计数器实际累加到的值独立保存到 `counter_state.json`；50ms latest-wins writer 合并高频写入，应用关闭时强制落盘最终快照。
 - **热键递增**：每个计数器绑定独立热键，按下即递增 1。
-- **手动调整**：`counter_adjust` 支持任意正负 delta（下限为 0）。
+- `counter_adjust` 允许调整已启用计数器。后端接受 `i32` 增减量，结果下限为 `0`。参见 [调整命令](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/counter/mod.rs#L858)。
 - **重置**：`counter_reset` 将指定计数器回到 `startValue`。
 - **位置校准**：每个分组可通过独立的位置设置窗口拖拽定位透明显示窗。
 
@@ -43,8 +43,10 @@ src/components/app/
 | `CounterGroup` | `counter/types.rs` | 计数器分组：id、name、enabled、display（独立透明窗位置与透明度） |
 | `CounterRunState` | `counter/types.rs` | 序列化的运行态：id + 当前累加值，随 Bootstrap 返回前端 |
 | `CounterRunStateSnapshot` | `counter/counter_state.rs` | 运行态持久化结构：`BTreeMap<counter_id, value>`，key 有序便于 diff |
-| `CounterLogic` | `counter/mod.rs` | `SyncToolLogic` 实现，持有 `runs: HashMap<String, i64>` 与位置设置会话 |
-| `CounterState` | `counter/mod.rs` | 顶层状态：`ToolState<CounterLogic>` |
+| `CounterStateWriter` | `counter/counter_state.rs` | 单 OS writer 线程，50ms 合并窗口只写每批最新 snapshot，shutdown 时 join |
+| `CounterRunsChanged` | `counter/types.rs` | 轻量运行态事件载荷，仅含 `counterRuns` |
+| `CounterLogic` | `counter/mod.rs` | `SyncToolLogic` + `RunsSync` 实现，持有 `runs: HashMap<String, i64>` 与位置设置会话 |
+| `CounterState` | `counter/mod.rs` | 顶层状态：`ToolState<CounterLogic>` + `CounterStateWriter` |
 | `CounterBootstrap` | `counter/types.rs` | 前端拉取的完整快照：settings + counter_runs + hotkey_error |
 
 ## 工作原理
@@ -84,7 +86,7 @@ flowchart TD
 | 文件 | 内容 | 写入时机 |
 |------|------|----------|
 | `counter_settings.json` | 配置（总开关、分组、计数器列表、显示位置） | `counter_save_settings` |
-| `counter_state.json` | 运行态（每个 counter id 的当前值） | 每次累加、每次重置、每次 adjust、应用关闭兜底 |
+| `counter_state.json` | 运行态（每个 counter id 的当前值） | 累加/重置/adjust 入 latest-wins 队列；50ms 合并写入；应用关闭强制写最终 snapshot |
 
 `counter_state.rs` 的 `load` 函数：
 
@@ -96,11 +98,13 @@ flowchart TD
 
 > 使用 `BTreeMap` 而非 `HashMap`，让 JSON 序列化的 key 有序，方便 diff 与 git 跟踪。
 
+业务线程只调用 `CounterStateWriter::save_latest` 入队，不执行文件 I/O。writer 线程串行写入；一个写入进行期间到达的 snapshot 在下一批取 latest，避免热键路径阻塞和旧值覆盖新值。
+
 ### 热键绑定
 
 `SyncToolLogic::build_hotkey_bindings` 将所有启用计数器按热键分组，注册为普通 scope 快捷键（`bindings.normal`）。计数器**不使用 hold scope**（无 Release 触发模式），因此 `bindings.hold` 始终为空。
 
-冲突策略为 `ConflictPolicy::AllowHold`（`SyncToolLogic` 默认值），允许计数器普通 scope 与计时器普通 scope、连发器 hold scope 共享同一热键。详见 [热键系统](systems--hotkeys)。
+冲突策略为 `ConflictPolicy::AllowHold`（`SyncToolLogic` 默认值），允许计数器普通 scope 与计时器/摩斯/指纹普通 scope、连发器 hold scope 共享同一热键。详见 [热键系统](systems--hotkeys)。
 
 ### 透明显示窗口
 
@@ -119,7 +123,7 @@ flowchart TD
 - `counter_position_commit` / `counter_position_cancel` / `counter_position_moved` 调用 `apply_position_event<CounterRect, CounterSelectionKind>` 统一处理状态转移。
 - `CounterRect` 实现 `SyncRect` trait，`CounterSelectionKind` 实现 `PositionKinds` trait。
 
-这与计时器不同（计时器自行实现位置状态机）。详见 [同步工具基座](systems--sync-tool)。
+计时器和计数器均使用该状态机。参见 [同步工具基座](systems--sync-tool)。
 
 ### 全局开关行为（Issue #64）
 
@@ -138,9 +142,9 @@ flowchart TD
 | 集成方 | 关系 |
 |--------|------|
 | [工具基座](systems--tool-base) | `CounterLogic` 实现 `ToolLogic` trait，复用 `ToolState<T>` / `ToolStateInner<T>` / `get_bootstrap` 泛型基座 |
-| [同步工具基座](systems--sync-tool) | `CounterLogic` 实现 `SyncToolLogic`，复用 `normalize_sync_settings`、`restart_sync_hotkeys`、`apply_position_event`；`CounterSettings` 实现 `SyncSettings`，`CounterItem`/`CounterGroup` 实现 `SyncItem`/`SyncGroup`，`CounterRect` 实现 `SyncRect`，`CounterSelectionKind` 实现 `PositionKinds` |
+| [同步工具基座](systems--sync-tool) | `CounterLogic` 实现 `SyncToolLogic` + `RunsSync`，复用 `normalize_sync_settings`、`restart_sync_hotkeys`、`apply_position_event`；`CounterSettings` 实现 `SyncSettings`，`CounterItem`/`CounterGroup` 实现 `SyncItem`/`SyncGroup`，`CounterRect` 实现 `SyncRect`，`CounterSelectionKind` 实现 `PositionKinds` |
 | [热键系统](systems--hotkeys) | scope 名 `"counter"`，冲突策略 `AllowHold`；仅使用普通 scope（无 hold） |
-| [透明叠加窗](systems--overlay-windows) | 每个分组一个透明显示窗 + 位置校准窗，均无边框/透明/置顶/点击穿透 |
+| [透明叠加窗](systems--overlay-windows) | 显示窗点击穿透，位置校准窗接收拖拽输入 |
 | Profile | `ActiveProfileSnapshotPatch::Counter` 在保存设置时同步到当前 Profile 快照；`reset_runs_to_start_values` 供 Profile 切换时按需重置 |
 
 ### 持久化
@@ -155,12 +159,12 @@ flowchart TD
 | Command | 签名 | 说明 |
 |---------|------|------|
 | `counter_get_bootstrap` | `() -> CounterBootstrap` | 拉取完整快照（settings + counter_runs + hotkey_error） |
-| `counter_save_settings` | `(settings: CounterSettings) -> CounterBootstrap` | 规范化并保存配置，重启热键监听，刷新透明窗口，合并运行态 |
+| `counter_save_settings` | `(settingsValue: CounterSettings, settingsRevision: number) -> CounterBootstrap` | 保存配置、重启热键、刷新窗口并合并运行态 |
 | `counter_trigger` | `(counterIds: string[]) -> CounterBootstrap` | 热键/手动触发指定计数器（递增 1） |
 | `counter_reset` | `(counterId: string) -> CounterBootstrap` | 重置指定计数器到 startValue |
 | `counter_adjust` | `(counterId: string, delta: number) -> CounterBootstrap` | 手动调整计数器值（正负 delta，下限 0） |
 | `counter_begin_position_selection` | `(groupId?: string) -> CounterSelectionOutcome` | 启动位置校准流程（async） |
-| `counter_position_commit` | `() -> CounterBootstrap` | 提交校准位置并持久化 |
+| `counter_position_commit` | `(settingsRevision: number) -> CounterBootstrap` | 提交校准位置并持久化 |
 | `counter_position_cancel` | `() -> void` | 取消校准，回滚位置 |
 | `counter_position_moved` | `(x, y) -> CounterRect` | 校准过程中实时更新暂存位置 |
 
@@ -168,22 +172,23 @@ flowchart TD
 
 | 事件名 | 常量 | Payload | 说明 |
 |--------|------|---------|------|
-| `counter://state-changed` | `events::STATE_CHANGED` | `CounterBootstrap` | 状态变更（触发、重置、调整、保存）广播到主窗口与各显示窗口 |
+| `counter://state-changed` | `events::STATE_CHANGED` | `CounterBootstrap` | settings 或结构变化广播到主窗口与各显示窗口 |
+| `counter://runs-changed` | `events::RUNS_CHANGED` | `CounterRunsChanged` | 触发、重置、调整、停止产生的轻量运行态更新 |
 | `counter://hotkey-error` | `events::HOTKEY_ERROR` | `String` | 热键触发执行失败时的错误信息 |
 | `counter://hotkey-triggered` | `events::HOTKEY_TRIGGERED` | `string[]` | 成功触发的计数器 ID 列表 |
 
-前端通过 `src/lib/tauri-events.ts` 的 `COUNTER_EVENTS` 常量与 `listenEvent<T>` helper 订阅。
+前端通过 `src/lib/tauri-events.ts` 的 `COUNTER_EVENTS` 常量与显式泛型 `subscribeTauriEvent` 分别订阅结构态与运行态。
 
 ## 修改入口
 
 | 需求 | 修改位置 |
 |------|----------|
 | 新增计数器配置字段 | `counter/types.rs`（`CounterItem`）+ `counter/mod.rs`（`normalize_counter`、`trigger_hotkey_targets`）+ `timer-types.ts`（`CounterItem`）+ `counter-utils.ts` |
-| 修改运行态持久化 | `counter/counter_state.rs`（`CounterRunStateSnapshot`、`load`、`save`） |
+| 修改运行态持久化 | `counter/counter_state.rs`（`CounterRunStateSnapshot`、`CounterStateWriter`、`load`） |
 | 修改全局开关行为 | `counter/mod.rs` 的 `stop_all`（保留 runs + 隐藏窗口） |
 | 新增透明窗口行为 | `counter/mod.rs` 的 `ensure_overlay_window` / `ensure_display_windows` |
 | 修改位置校准逻辑 | `counter/mod.rs` 的 `counter_position_*` commands（调用 `sync_tool::apply_position_event`） |
-| 新增 Tauri command | `counter/mod.rs`（`#[tauri::command]`）+ `src-tauri/src/lib.rs`（`generate_handler!`）+ `src-tauri/capabilities/default.json` |
+| 新增应用 Tauri command | 在 `counter/mod.rs` 定义并注册到 [Rust 入口](https://github.com/IZRINO/delta-auto-tools/blob/master/src-tauri/src/lib.rs) |
 | 新增事件 | `counter/events.rs`（常量）+ `src/lib/tauri-events.ts`（`COUNTER_EVENTS`） |
 
 ## 关键源文件

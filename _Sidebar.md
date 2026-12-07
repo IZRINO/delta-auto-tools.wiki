@@ -1,19 +1,19 @@
-### [Delta Auto Tools 项目概览](overview)
+### [Delta Auto Tools 项目概览](Home)
   - [系统架构](overview--architecture)
   - [快速开始](overview--getting-started)
   - [术语表](overview--glossary)
 
 ---
 
-[代码库统计](by-the-numbers)
+### [代码库统计](by-the-numbers)
 
 ---
 
-[项目历史](lore)
+### [项目历史](lore)
 
 ---
 
-[趣闻](fun-facts)
+### [趣闻](fun-facts)
 
 ---
 
@@ -28,10 +28,14 @@
 
 ### [功能](features)
   - [摩斯密码识别](features--morse)
+  - [指纹密码](features--fingerprint)
   - [计时器](features--timer)
   - [计数器](features--counter)
   - [连发器](features--rapidfire)
-  - [音频触发器](features--audio)
+  - [识别触发](features--recognition)
+  - [特勤处自动化](features--special-ops)
+  - [实用小工具](features--practical-tools)
+  - [息屏](features--privacy-screen)
   - [攻略网站](features--strategy)
   - [关于与更新](features--about)
 
@@ -50,11 +54,11 @@
 
 ---
 
-[部署与发布](deployment)
+### [部署与发布](deployment)
 
 ---
 
-[背景与设计决策](background)
+### [背景与设计决策](background)
 
 ---
 
